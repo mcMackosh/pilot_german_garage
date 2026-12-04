@@ -1,0 +1,15 @@
+{
+  "company": {
+    "name": "TEST_Prüfbüro", "name_src": "https://test.example/impressum", "name_quote": "TEST_Prüfbüro",
+    "n_locations": null, "n_locations_basis": "not_found", "n_locations_src": null, "n_locations_quote": null,
+    "employees": null, "employees_basis": "not_found", "employees_confidence": null, "employees_src": null, "employees_note": null
+  },
+  "locations": [{
+    "location_id": "TEST_1", "address": null, "address_src": null,
+    "pti": "yes", "pti_src": "https://test.example/impressum", "pti_quote": "Hauptuntersuchung",
+    "sga": null, "sga_src": null, "sga_quote": null,
+    "gga": null, "gga_src": null, "gga_quote": null,
+    "lanes": null, "lanes_basis": "not_found", "lanes_confidence": null, "lanes_src": null, "lanes_note": null
+  }],
+  "other_addresses": [], "notes": ""
+}
