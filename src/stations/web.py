@@ -2,12 +2,14 @@
 
 Use ``reader = SiteReader(site_url)`` then ``reader.fetch_page(url)``. Pages are
 JSON-ready dictionaries containing text, links and image URL/alt/context records.
-``fetch_image(url)`` returns bounded original bytes (no Phase 3 image processing).
+``view_image(url)`` returns an in-memory resized image and its source as API blocks.
 ``fetched_text`` and ``quote_found`` support citation checks without disk storage.
 Network, policy and limit failures raise ``WebError``. Calls are synchronous.
 """
 
+import base64
 import http.client
+from io import BytesIO
 import ipaddress
 import re
 import socket
@@ -19,6 +21,7 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 USER_AGENT = "StationResearchBot/1.0"
 _HOST_LOCK = threading.Lock()
@@ -80,13 +83,14 @@ class SiteReader:
         max_text_length: int = 30_000,
         max_page_bytes: int = 2_000_000,
         max_image_bytes: int = 5_000_000,
+        max_images: int = 6,
         timeout: float = 15,
         max_redirects: int = 5,
     ) -> None:
         if min(max_pages, max_text_length, max_page_bytes, max_image_bytes, timeout) <= 0:
             raise ValueError("Reader limits must be positive")
-        if max_redirects < 0:
-            raise ValueError("Redirect limit cannot be negative")
+        if max_redirects < 0 or not 0 <= max_images <= 6:
+            raise ValueError("Redirect limit cannot be negative; image limit must be 0–6")
         self.root_host = self._host(site_url)
         self.site_url = self._url(site_url)
         self.max_pages = max_pages
@@ -96,6 +100,10 @@ class SiteReader:
         self.timeout = timeout
         self.max_redirects = max_redirects
         self.fetched_text: dict[str, str] = {}
+        self.discovered_images: dict[str, str] = {}
+        self.viewed_images: set[str] = set()
+        self.max_images = max_images
+        self._images = 0
         self._pages = 0
         self._robots: dict[str, RobotFileParser | None] = {}
 
@@ -250,15 +258,44 @@ class SiteReader:
             tag.decompose()
         text = " ".join(soup.get_text(" ", strip=True).split())[:self.max_text_length]
         self.fetched_text[url] = self.fetched_text[final] = text
+        for image in images:
+            self.discovered_images[image["url"]] = final
         return {"url": final, "text": text, "links": links, "images": images}
 
     def fetch_image(self, url: str) -> bytes:
-        """Fetch bounded image bytes under the same URL, DNS and robots rules."""
+        """Fetch discovered image bytes under the same URL, DNS and robots rules."""
+        url = self._url(url)
+        if url not in self.discovered_images:
+            raise WebError("Image was not discovered on a fetched page")
         _, status, headers, body = self._download(url, self.max_image_bytes)
         media_type = headers.get("content-type", "").split(";")[0].strip().lower()
         if status != 200 or media_type not in {"image/jpeg", "image/png", "image/gif", "image/webp"}:
             raise WebError("Response is not a supported image")
         return body
+
+    def view_image(self, url: str) -> list[dict]:
+        """Return a JPEG (at most 1568 px per side), counting every viewing attempt."""
+        if self._images >= self.max_images:
+            raise WebError("Image limit exceeded")
+        self._images += 1
+        url = self._url(url)
+        body = self.fetch_image(url)
+        try:
+            with Image.open(BytesIO(body)) as original:
+                if original.width * original.height > 20_000_000:
+                    raise WebError("Image exceeds pixel limit")
+                image = ImageOps.exif_transpose(original)
+                image.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
+                output = BytesIO()
+                image.convert("RGB").save(output, format="JPEG", quality=85)
+        except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+            raise WebError("Image could not be decoded") from exc
+        self.viewed_images.add(url)
+        return [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.standard_b64encode(output.getvalue()).decode("ascii")}},
+            {"type": "text", "text": f"Image source: {url}\nDiscovered on: {self.discovered_images[url]}"},
+        ]
 
     def quote_found(self, url: str, quote_text: str) -> bool:
         """Match a nonempty quote only against text actually returned for this URL."""

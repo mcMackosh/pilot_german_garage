@@ -161,6 +161,7 @@ def test_image_transport_and_robots(responses):
     routes, calls = responses
     routes[ROOT + "/team.png"] = (200, {"content-type": "image/png"}, b"TEST_image_bytes")
     reader = SiteReader(ROOT)
+    reader.discovered_images.update({ROOT + "/team.png": ROOT, ROOT + "/private/photo.png": ROOT})
     assert reader.fetch_image(ROOT + "/team.png") == b"TEST_image_bytes"
     with pytest.raises(WebError, match="robots"):
         reader.fetch_image(ROOT + "/private/photo.png")

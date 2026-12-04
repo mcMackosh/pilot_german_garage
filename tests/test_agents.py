@@ -28,6 +28,7 @@ def response(blocks, stop="tool_use"):
 
 class FakeReader:
     fetched_text = {URL: "TEST_Prüfbüro Hauptuntersuchung"}
+    viewed_images = set()
 
     def fetch_page(self, url):
         return {"url": url, "text": self.fetched_text[url], "links": [], "images": []}
@@ -73,7 +74,9 @@ def test_parallel_results_preserve_assistant_content():
     assert outcome.status == "ok"
     history = client.calls[1]["messages"]
     assert history[1]["content"][0].id == "TEST_a"
-    assert [r["tool_use_id"] for r in history[2]["content"]] == ["TEST_a", "TEST_b"]
+    assert [r["tool_use_id"] for r in history[2]["content"] if r["type"] == "tool_result"] == ["TEST_a", "TEST_b"]
+    assert history[2]["content"][-1]["type"] == "text"
+    assert "Remaining turns" in history[2]["content"][-1]["text"]
 
 
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal", "pause_turn"])
@@ -116,7 +119,7 @@ def test_strict_api_schema_omits_unsupported_constraints():
     from stations.schema import SiteResult
     from pydantic import ValidationError
 
-    schema = tools()[1]["input_schema"]
+    schema = next(item for item in tools() if item["name"] == "submit_result")["input_schema"]
 
     def check(node):
         if isinstance(node, dict):

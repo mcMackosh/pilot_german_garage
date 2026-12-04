@@ -22,7 +22,7 @@ class CompanyResult(StrictModel):
     employees_basis: Literal["stated_number", "team_list_count", "team_photo_count", "not_found"]
     employees_confidence: Literal["low", "medium", "high"] | None
     employees_src: str | None
-    employees_note: str | None
+    employees_note: str | None = Field(description="Required with a count. For team_photo_count, describe visible people counted once; no names or identification, not a complete staffing claim.")
 
 
 class LocationResult(StrictModel):
@@ -42,7 +42,7 @@ class LocationResult(StrictModel):
     lanes_basis: Literal["stated_number", "photo_estimate", "not_found"]
     lanes_confidence: Literal["low", "medium", "high"] | None
     lanes_src: str | None
-    lanes_note: str | None
+    lanes_note: str | None = Field(description="Required with a count. For photo_estimate, describe visible lanes/gates, uncertainty, and evidence connecting the photo to this location; do not sum repeated views.")
 
 
 class SiteResult(StrictModel):
