@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Station Radar - inspection stations near Regensburg</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><h1>Station Radar</h1><p id="meta">Loading data…</p></div>
+    <div id="kpis" class="kpis-top"></div>
+  </header>
+  <p id="status" class="alert" role="status" hidden></p>
+  <div id="tabs" role="tablist" aria-label="Sections" class="tabs"></div>
+  <main>
+    <section id="panel-stations" role="tabpanel" aria-labelledby="tab-stations" class="split"></section>
+    <section id="panel-stats" role="tabpanel" aria-labelledby="tab-stats" hidden></section>
+  </main>
+  <dialog id="viewer" aria-label="Photo viewer"><form method="dialog"><button class="close" aria-label="Close">×</button></form><div class="viewer-body"></div></dialog>
+  <p id="live" class="sr-only" aria-live="polite"></p>
+</body>
+</html>

@@ -90,6 +90,20 @@ def test_retry_once_and_refresh_removes_nearby(tmp_path):
     assert client.requests[-1]["messages"][-1]["content"][0]["is_error"]
 
 
+def test_kept_previous_rows_leave_no_orphan_photo_files(tmp_path):
+    from stations.web import Photo
+    seed = TEST_seed()
+    path = tmp_path / "TEST_stations.csv"
+    append_rows([{**seed, "collection_status": "partial"}], path)
+    def research(*args, **kwargs):
+        return ResearchOutcome(photos=[Photo("places1", "places", b"TEST_jpeg", "https://test.example/p")])
+    client = TEST_Client([TEST_response("tool_use", [TEST_tool("research_site", seed["company_id"])]),
+                          TEST_response("end_turn")])
+    orchestrate([seed], client=client, research=research, path=path, resume=True, refresh=True)
+    assert [row["collection_status"] for row in read_rows(path)] == ["partial"]
+    assert not (tmp_path / "photos").exists()
+
+
 @pytest.mark.parametrize("reason", ["max_tokens", "refusal", "stop_sequence"])
 def test_stop_never_executes_tools(tmp_path, reason):
     seed = TEST_seed()
@@ -173,3 +187,9 @@ def test_pause_resumes_and_turn_budget(tmp_path):
                           max_turns=2, path=tmp_path / "TEST_stations.csv")
     assert "turn budget" in outcome.notes[0]
     assert client.requests[1]["messages"][-1]["role"] == "assistant"
+
+
+def test_reconcile_fills_missing_company_name_from_known_row():
+    seed = {**TEST_seed(), "company_name": ""}
+    old = {**TEST_seed(), "company_name": "TEST_ Known GmbH", "collection_status": "error"}
+    assert reconcile_seeds([seed], [old])[0]["company_name"] == "TEST_ Known GmbH"

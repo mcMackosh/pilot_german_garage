@@ -1,44 +1,34 @@
 # Stations
 
-Пілот збору станцій GTÜ, KÜS, FSP і TÜV NORD біля Regensburg.
-Фази 0–4 перевірено з обмеженнями покриття. Фото працюють у пам'яті.
-Код оркестратора та оточення реалізовано; Фаза 5 НЕ прийнята: Hertel не
-передав submit_result у бюджеті. Жива перевірка Фази 6 ще не виконана.
+Навчальний проєкт: збір станцій GTÜ, KÜS, FSP і TÜV NORD біля Regensburg
+(Claude-субагент на сайт оператора), фото з сайтів, Google Places і Street View,
+оточення з OpenStreetMap та сайт для перегляду. План і правила: [CLAUDE.md](CLAUDE.md).
 
-Потрібні Python 3.14+ та `uv`. Встановлення й перевірка:
+Потрібні Python 3.14+ та `uv`:
 
 ```sh
 uv sync --locked
-uv run stations --help
 uv run pytest
 ```
 
-Команди (`serve` ще не реалізовано):
+Головна команда - увесь конвеєр (каталоги, розвідник, сайти, OpenRegister, реєстр, оточення):
 
 ```sh
-uv run stations collect --limit 1
-uv run stations collect --resume
-uv run stations clean
-uv run stations serve --port 8000
+uv run stations run --limit 20        # без --yes: план кроків і безкоштовний пошук, без платних викликів
+uv run stations run --limit 20 --yes  # усе доступне; вже зібрані компанії лишаються, помилкові збираються знову
+uv run stations serve --port 8000     # сайт на http://127.0.0.1:8000/
+uv run stations clean                 # видаляє data/stations.csv і data/photos/ (кеші лишаються)
 ```
 
-Discovery частковий: GTÜ (міста в sitemap), TÜV NORD; KÜS недоступний,
-FSP адаптер ще не підтримано. Зараз знайдено лише 2 target у радіусі 40 км.
-Явний сайт: `--limit 1 --website URL --location-id ID` та `--organization`,
-`--catalog-url`, `--address`, `--lat`, `--lon` із каталогу.
-Ліміти: `--max-turns`, `--max-pages`, `--max-images`, `--max-tokens`.
-Оточення додається після збору; `--skip-nearby` вимикає його,
-`collect --nearby-only --limit 1` запускає лише Overpass/OSRM без Claude.
-Перед живим оточенням перевірити політику сервера; `--osrm-url` змінює endpoint.
-Рівно 15:00 включається у фільтр; радіус 15 км — окрема відстань по прямій.
-Без `--yes` програма лише показує ліміти й оцінку витрат, API не викликає.
-`--resume` пропускає завершені компанії, невдалі збирає повторно.
+Окремі кроки: `collect` (лише каталоги й сайти; `--redo`, `--nearby-only --refresh-nearby`),
+`scout --yes` (перегляд розвідника), `registry --openregister` / `registry --yes`.
+Ключі лише в `.env` (див. `.env.example`): `ANTHROPIC_API_KEY` (або шлюз: `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`),
+`GOOGLE_MAPS_API_KEY`, `OPENREGISTER_API_KEY`. Відповіді Google і OpenRegister кешуються в `cache/` назавжди.
 
-Ключ зберігати лише в `.env` за зразком `.env.example`. Живий збір платний,
-виконується тільки після погодження вартості. Дані створюватиме лише програма
-в `data/stations.csv`; ручне редагування заборонене. CSV: UTF-8 BOM, кома;
-в Excel імпортувати через «Дані → З тексту/CSV», не подвійним кліком.
+Дані створює лише програма: `data/stations.csv` (UTF-8 BOM, кома; в Excel імпортувати
+через «Дані → З тексту/CSV») і `data/photos/`. Ручне редагування заборонене.
+Сайт читає тільки ці дані. Інтерфейс англійською.
 
-Джерело вимог: [PDF](docs/request.pdf), [звірка PDF та API](docs/phase-0.md).
-Google, реєстри та незалежна перевірка не входять в обсяг; клієнтські файли
-TÜV SÜD ще не передані. Вебінтерфейс буде англійською.
+Станції - з офіційних каталогів KÜS, GTÜ, TÜV NORD і розвідника (FSP та інші; недетермінований). Станції TÜV SÜD - з OSM (неповно),
+час їзди - Valhalla без трафіку. Клієнтські файли TÜV SÜD відсутні; дані з сайтів і фото не перевірялися іншими джерелами.
+Джерело вимог: [PDF](docs/request.pdf), [Google](docs/google-notes.md).

@@ -83,3 +83,32 @@ def test_invalid_header_refused(tmp_path):
     path.write_text("TEST_wrong\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Заголовок"):
         read_rows(path)
+
+
+def test_older_header_is_upgraded_on_next_write(tmp_path):
+    import csv
+    from stations import storage
+    from stations.schema import COLUMNS
+    path = tmp_path / "TEST_data" / "stations.csv"
+    path.parent.mkdir()
+    old = [c for c in COLUMNS if c != "person_confidence"]
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=old)
+        writer.writeheader()
+        writer.writerow({"row_type": "station", "location_id": "TEST_old"})
+    assert storage.read_rows(path)[0]["person_confidence"] == ""
+    storage.append_rows([{"row_type": "person", "person_confidence": "high"}], path)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        assert next(csv.reader(stream)) == list(COLUMNS)
+    assert [r["location_id"] for r in storage.read_rows(path)] == ["TEST_old", ""]
+
+
+def test_remove_company_deletes_its_photo_files(tmp_path):
+    path = tmp_path / "TEST_stations.csv"
+    photo_file = tmp_path / "photos" / "TEST_1" / "TEST_1-places1.jpg"
+    photo_file.parent.mkdir(parents=True)
+    photo_file.write_bytes(b"TEST_jpeg")
+    append_rows([station(1), {"row_type": "photo", "location_id": "TEST_1",
+                              "photo_file": "photos/TEST_1/TEST_1-places1.jpg"}], path)
+    remove_company("TEST_company", path)
+    assert read_rows(path) == [] and not photo_file.exists()

@@ -51,7 +51,9 @@ def test_page_text_links_images_and_citations(responses):
     assert "TEST_Pruefstelle" in page["text"]
     assert all(item not in page["text"] for item in ("TEST_script", "TEST_nav", "TEST_style", "TEST_header"))
     assert page["links"] == [ROOT + "/team", "https://sub.test.example/info"]
-    assert page["images"] == [{"url": ROOT + "/team.png", "alt": "TEST_team photo", "context": "TEST_photo context"}]
+    assert page["images"][0] == {"url": ROOT + "/team.png", "alt": "TEST_team photo", "context": "TEST_photo context"}
+    # An image the page embeds from another public HTTPS host (a CDN) is listed; its host serves images only.
+    assert page["images"][1]["url"] == "https://evil.example/image.png" and reader.image_hosts == {"evil.example"}
     assert reader.quote_found(ROOT, "test_TEAM  HAS 5 PEOPLE.")
     assert not reader.quote_found(ROOT, "TEST_invented")
     assert not reader.quote_found(ROOT + "/unread", "TEST_team")
@@ -74,11 +76,11 @@ def test_url_boundary(url):
         SiteReader(ROOT).fetch_page(url)
 
 
-def test_starting_www_does_not_widen_to_parent():
-    reader = SiteReader("https://www.test.example")
-    with pytest.raises(WebError):
-        reader.fetch_page(ROOT)
-    assert reader._url("https://sub.www.test.example/") == "https://sub.www.test.example/"
+def test_starting_subdomain_other_than_www_does_not_widen_to_parent():
+    reader = SiteReader("https://shop.test.example")
+    with pytest.raises(WebError, match="outside"):
+        reader._url("https://test.example/")
+    assert reader._url("https://sub.shop.test.example/") == "https://sub.shop.test.example/"
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 500])
@@ -96,9 +98,10 @@ def test_robots_network_failure_stays_denied(responses):
     routes, calls = responses
     routes[ROOT + "/robots.txt"] = WebError("TEST_timeout")
     reader = SiteReader(ROOT)
-    with pytest.raises(WebError, match="TEST_timeout"):
+    with pytest.raises(WebError, match="robots.txt unavailable.*TEST_timeout"):
         reader.fetch_page(ROOT)
-    with pytest.raises(WebError, match="robots"):
+    # Cached, and reported as unavailable, never as a robots.txt denial.
+    with pytest.raises(WebError, match="robots.txt unavailable.*TEST_timeout"):
         reader.fetch_page(ROOT)
     assert len(calls) == 1
 
@@ -149,12 +152,91 @@ def test_redirect_limit_including_robots(responses):
 
 
 def test_page_and_text_limits(responses):
-    routes, _ = responses
+    routes, calls = responses
     routes[ROOT + "/"] = (200, {"content-type": "text/html"}, TEST_HTML)
     reader = SiteReader(ROOT, max_pages=1, max_text_length=10)
-    assert len(reader.fetch_page(ROOT)["text"]) == 10
+    page = reader.fetch_page(ROOT)
+    assert len(page["text"]) == 10
+    assert reader.fetch_page(ROOT) == page
     with pytest.raises(WebError, match="Page limit"):
-        reader.fetch_page(ROOT)
+        reader.fetch_page(ROOT + "/uncached")
+    assert calls == [ROOT + "/robots.txt", ROOT + "/"]
+
+
+def test_repeated_normalized_page_is_cached_and_returns_fresh_copies(responses):
+    routes, calls = responses
+    routes[ROOT + "/"] = (200, {"content-type": "text/html"}, TEST_HTML)
+    reader = SiteReader(ROOT)
+    page = reader.fetch_page("https://TEST.example:443#first")
+    expected = reader.fetch_page(ROOT + "/#second")
+    assert page == expected
+    assert page is not expected
+    page["text"] = "TEST_changed"
+    page["links"].clear()
+    page["images"][0]["alt"] = "TEST_changed"
+    page["images"].append({"url": "TEST_changed"})
+    cached = reader.fetch_page(ROOT)
+    assert cached == expected
+    cached["links"].append("TEST_changed")
+    cached["images"][0]["context"] = "TEST_changed"
+    assert reader.fetch_page(ROOT) == expected
+    assert reader._pages == 1
+    assert calls == [ROOT + "/robots.txt", ROOT + "/"]
+    with pytest.raises(WebError, match="outside"):
+        reader.fetch_page("https://external.example/")
+    assert len(calls) == 2
+
+
+def test_redirect_original_and_final_urls_share_cached_page(responses):
+    routes, calls = responses
+    final = "https://sub.test.example/team"
+    routes[ROOT + "/"] = (302, {"location": final}, b"")
+    routes["https://sub.test.example/robots.txt"] = (404, {}, b"")
+    routes[final] = (200, {"content-type": "text/html"}, TEST_HTML)
+    reader = SiteReader(ROOT, max_pages=1)
+    page = reader.fetch_page(ROOT)
+    assert page["url"] == final
+    assert reader.fetch_page(ROOT + "/#again") == page
+    assert reader.fetch_page(final + "#people") == page
+    assert reader.quote_found(ROOT, "TEST_team has 5 people")
+    assert reader.quote_found(final, "TEST_team has 5 people")
+    assert reader._pages == 1
+    assert calls == [ROOT + "/robots.txt", ROOT + "/", "https://sub.test.example/robots.txt", final]
+
+
+@pytest.mark.parametrize("labels", [
+    ("IMPRESSUM", "KONTAKT", "STANDORTE", "FILIALEN", "LEISTUNGEN", "DIENSTLEISTUNGEN", "TEAM", "ÜBER UNS"),
+    ("Anbieterkennzeichnung", "Kontaktinformationen", "Niederlassungen", "Prüfstellen", "Service", "Angebote", "Mitarbeiter", "Über-uns"),
+    ("Impressum", "Kontakt", "Standort", "Filiale", "Leistung", "Dienstleistung", "Unser Team", "Ueber uns"),
+    ("Impressum", "Contact", "Niederlassung", "Pruefstellen", "Service", "Angebot", "Belegschaft", "Uber-uns"),
+    ("Impressum", "Kontakt", "Standorte", "Filialen", "Leistungen", "Dienstleistungen", "Mitarbeiter", "Über uns"),
+])
+@pytest.mark.parametrize("source", ["label", "url"])
+def test_links_prioritize_german_categories_stably(responses, labels, source):
+    routes, calls = responses
+    order = [8, 6, 4, 2, 0, 7, 5, 3, 1, 9]
+    labels = [*labels, "TEST_Nachrichten", "TEST_Datenschutz"]
+    paths = [f"/TEST_{i}" if source == "label" else "/" + label.replace(" ", "-") for i, label in enumerate(labels)]
+    html = "<nav>" + "".join(
+        f'<a href="{paths[i]}">{labels[i] if source == "label" else "TEST_link"}</a>' for i in order
+    ) + '<a href="https://external.example/impressum">Impressum</a></nav><p>TEST_page</p>'
+    routes[ROOT + "/"] = (200, {"content-type": "text/html"}, html.encode())
+    page = SiteReader(ROOT).fetch_page(ROOT)
+    assert page["links"] == [ROOT + paths[i] if source == "label" else SiteReader(ROOT)._url(ROOT + paths[i])
+                             for i in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]
+    assert calls == [ROOT + "/robots.txt", ROOT + "/"]
+
+
+def test_links_are_prioritized_before_limit_and_duplicates_use_best_label(responses):
+    routes, _ = responses
+    html = '<a href="/TEST_legal">TEST_generic</a>'
+    html += "".join(f'<a href="/TEST_news/{i}">TEST_news</a>' for i in range(205))
+    html += '<a href="/TEST_legal#legal">Impressum</a><a href="/kontakt">Kontakt</a>'
+    routes[ROOT + "/"] = (200, {"content-type": "text/html"}, html.encode())
+    links = SiteReader(ROOT).fetch_page(ROOT)["links"]
+    assert len(links) == 200
+    assert links[:3] == [ROOT + "/TEST_legal", ROOT + "/kontakt", ROOT + "/TEST_news/0"]
+    assert links.count(ROOT + "/TEST_legal") == 1
 
 
 def test_image_transport_and_robots(responses):
@@ -293,3 +375,126 @@ def test_pacing_is_per_hostname(monkeypatch):
     web._pace("sub.test.example")
     assert [call.args[0] for call in sleep.call_args_list] == [0.0, 0.75, 0.0]
     web._HOST_REQUESTS.clear()
+
+
+def test_robots_octet_stream_is_parsed(responses):
+    routes, _ = responses
+    routes[ROOT + "/robots.txt"] = (200, {"content-type": "application/octet-stream"}, b"User-agent: *\nDisallow: /private\n")
+    routes[ROOT + "/open"] = (200, {"content-type": "text/html"}, TEST_HTML)
+    reader = SiteReader(ROOT)
+    assert reader.fetch_page(ROOT + "/open")["text"]
+    with pytest.raises(WebError, match="denied by robots"):
+        reader.fetch_page(ROOT + "/private")
+
+
+def test_www_site_may_redirect_to_bare_domain():
+    reader = SiteReader("https://www.test.example/")
+    assert reader.root_host == "test.example"
+    assert reader._url("https://test.example/impressum").startswith("https://test.example/")
+    with pytest.raises(WebError, match="outside"):
+        reader._url("https://other.example/")
+
+
+ARCHIVE = "https://web.archive.org/web/20260412033319id_/"
+
+
+def test_archive_mode_reads_snapshot_without_live_robots(responses):
+    routes, calls = responses
+    html = {"content-type": "text/html"}
+    # Wayback redirects to the nearest capture; the original URL stays on the operator's domain.
+    routes[ARCHIVE + ROOT + "/"] = (302, {"location": "/web/20260412040000id_/https://test.example/"}, b"")
+    routes["https://web.archive.org/web/20260412040000id_/https://test.example/"] = (200, html, TEST_HTML)
+    reader = SiteReader(ROOT, archive="20260412033319")
+    page = reader.fetch_page(ROOT)
+    assert page["url"] == ROOT + "/" and "TEST_Pruefstelle" in page["text"]
+    assert ROOT + "/robots.txt" not in calls and reader.quote_found(ROOT, "TEST_team has 5 people.")
+
+
+def test_archive_redirect_off_domain_or_outside_archive_is_refused(responses):
+    routes, _ = responses
+    routes[ARCHIVE + ROOT + "/"] = (302, {"location": "/web/20260412040000id_/https://evil.example/"}, b"")
+    with pytest.raises(WebError, match="outside"):
+        SiteReader(ROOT, archive="20260412033319").fetch_page(ROOT)
+    routes[ARCHIVE + ROOT + "/"] = (302, {"location": "https://evil.example/x"}, b"")
+    with pytest.raises(WebError, match="outside web.archive.org"):
+        SiteReader(ROOT, archive="20260412033319").fetch_page(ROOT)
+
+
+def test_latest_snapshot_picks_newest_and_rejects_old_or_missing():
+    from datetime import UTC, datetime
+    recent = datetime.now(UTC).strftime("%Y%m%d") + "000000"
+    seen = []
+    fetch = lambda url: seen.append(url) or f'[["timestamp"],["20200101000000"],["{recent}"]]'
+    assert web.latest_snapshot(ROOT, fetch=fetch) == recent
+    assert "statuscode%3A200" in seen[0] and "test.example%2F" in seen[0]
+    assert web.latest_snapshot(ROOT, fetch=lambda url: '[["timestamp"],["20200101000000"]]') == ""
+    assert web.latest_snapshot(ROOT, fetch=lambda url: "[]") == ""
+    assert web.latest_snapshot(ROOT, fetch=Mock(side_effect=OSError("TEST_down"))) == ""
+
+
+def test_gunzip_decompresses_archive_body_within_limit():
+    import gzip
+    body = gzip.compress(b"TEST_" * 1000)
+    assert web._gunzip(body, 10_000) == b"TEST_" * 1000
+    with pytest.raises(WebError, match="byte limit"):
+        web._gunzip(body, 100)
+
+
+def test_crawl_reads_site_once_outside_page_budget(responses):
+    from stations.web import keyword_hits
+    routes, calls = responses
+    html = lambda body: (200, {"content-type": "text/html"}, body.encode())
+    routes[ROOT + "/"] = html('<a href="/karriere">K</a><a href="/karriere/">K2</a><a href="/doc.pdf">P</a>'
+                              '<a href="https://other.example/x">X</a> TEST_Start')
+    routes[ROOT + "/karriere"] = html("TEST_ Soeben haben wir unsere neue zweispurige Prüfstelle eröffnet")
+    routes[ROOT + "/karriere/"] = html("TEST_ Soeben haben wir unsere neue zweispurige Prüfstelle eröffnet")
+    reader = SiteReader(ROOT, max_pages=1)
+    read = reader.crawl(10)
+    assert read == [ROOT + "/", ROOT + "/karriere"] and reader._pages == 0
+    assert ROOT + "/doc.pdf" not in calls and reader.unread[ROOT + "/doc.pdf"].startswith("file")
+    reader.fetch_page(ROOT + "/karriere")  # cached: free
+    assert reader._pages == 0 and reader.quote_found(ROOT + "/karriere", "neue zweispurige Prüfstelle")
+    hits = keyword_hits({url: reader.fetched_text[url] for url in read})
+    assert hits["lanes"][0]["url"] == ROOT + "/karriere" and "zweispurige" in hits["lanes"][0]["snippet"]
+
+
+def test_quote_matches_despite_dashes_and_soft_hyphens(responses):
+    routes, _ = responses
+    routes[ROOT + "/"] = (200, {"content-type": "text/html"}, "TEST_ Mo–Fr 08–12 Uhr, Prüf­ingenieur".encode())
+    reader = SiteReader(ROOT)
+    reader.fetch_page(ROOT)
+    assert reader.quote_found(ROOT, "Mo-Fr 08-12 Uhr, Prüfingenieur")
+
+
+def test_keyword_hits_skip_repeated_menu_and_legal_pages():
+    from stations.web import keyword_hits
+    menu = "TEST_Menü Home Standorte Prüfungen Gutachten Schadengutachten Wertgutachten Oldtimer Kontakt Datenschutz Impressum "
+    pages = {ROOT + "/": menu + "Start", ROOT + "/a": menu + "Wir erstellen jedes Schadengutachten neutral.",
+             ROOT + "/agb": "TEST_ gerichtlich bestellt Sachverständiger", ROOT + "/b": menu + "nichts"}
+    hits = keyword_hits(pages)
+    assert [hit["url"] for hit in hits["sga"]] == [ROOT + "/a"]  # the menu on every page is no evidence
+    assert "gga" not in hits
+
+
+def test_image_from_embedded_cdn_is_viewable_but_pages_stay_on_site(responses):
+    from io import BytesIO
+
+    from PIL import Image
+    routes, calls = responses
+    cdn = "https://cdn.test-builder.example/TEST_hall.png"
+    routes[ROOT + "/"] = (200, {"content-type": "text/html"}, f'<img src="{cdn}" alt="TEST_Halle"><a href="https://cdn.test-builder.example/page">x</a>'.encode())
+    routes["https://cdn.test-builder.example/robots.txt"] = (404, {}, b"")
+    out = BytesIO()
+    Image.new("RGB", (10, 10)).save(out, format="PNG")
+    routes[cdn] = (200, {"content-type": "image/png"}, out.getvalue())
+    reader = SiteReader(ROOT)
+    page = reader.fetch_page(ROOT)
+    assert page["images"][0]["url"] == cdn and page["links"] == []
+    assert reader.view_image(cdn)[0]["type"] == "image"
+    with pytest.raises(WebError):
+        reader.fetch_page("https://cdn.test-builder.example/page")
+
+
+def test_quote_matches_non_breaking_hyphen():
+    from stations.web import _normalize_text
+    assert _normalize_text("Unfall‑ & Schadensgutachten") == _normalize_text("Unfall- & Schadensgutachten")

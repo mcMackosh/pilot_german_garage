@@ -52,7 +52,45 @@ class SiteResult(StrictModel):
     notes: str
 
 
-RowType = Literal["station", "nearby"]
+class Contact(StrictModel):
+    value: str
+    src: str
+    quote: str = Field(max_length=200)
+
+
+class LocationExtras(StrictModel):
+    location_id: str
+    phone: Contact | None = None
+    email: Contact | None = None
+    opening_hours: Contact | None = None
+    lanes_photo_ids: list[str] = []
+
+
+class Person(StrictModel):
+    name: str
+    role: str
+    src: str
+    quote: str = Field(max_length=200)
+    confidence: Literal["low", "medium", "high"]
+
+
+class PhotoNote(StrictModel):
+    photo_id: str
+    location_id: str | None = None
+    role: Literal["lanes", "employees", "facade", "surroundings", "other", "unrelated"]
+    description: str = Field(max_length=300)
+
+
+class Extras(StrictModel):
+    """Validated locally (not a strict tool schema) to keep submit_result's grammar small."""
+
+    locations: list[LocationExtras] = []
+    employees_photo_ids: list[str] = []
+    people: list[Person] = []
+    photos: list[PhotoNote] = []
+
+
+RowType = Literal["station", "nearby", "photo", "person"]
 CollectionStatus = Literal["ok", "partial", "no_website", "error"]
 COMPLETED_STATUSES = {"ok", "partial", "no_website"}
 
@@ -69,4 +107,13 @@ COLUMNS = (
     "collection_status", "error", "notes", "target_id", "nb_category", "nb_name",
     "nb_address", "nb_lat", "nb_lon", "nb_osm_ref", "straight_km", "drive_minutes",
     "drive_km", "within_filter", "routing_source", "osm_retrieved_at", "data_license",
+    "place_id", "place_lat", "place_lon", "place_match_note",
+    "phone", "phone_src", "phone_quote", "email", "email_src", "email_quote",
+    "opening_hours", "opening_hours_src", "opening_hours_quote",
+    "employees_photo_ids", "lanes_photo_ids",
+    "photo_id", "photo_source", "photo_file", "photo_src_url", "photo_attribution",
+    "photo_captured", "photo_role", "photo_description", "photo_retrieved_at",
+    "person_name", "person_role", "person_src", "person_quote", "person_confidence",
+    "legal_form", "legal_form_src", "legal_form_quote", "register_entry", "register_entry_src", "register_entry_quote",
+    "founded", "founded_src", "founded_quote",
 )

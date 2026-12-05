@@ -29,6 +29,7 @@ def response(blocks, stop="tool_use"):
 class FakeReader:
     fetched_text = {URL: "TEST_Prüfbüro Hauptuntersuchung"}
     viewed_images = set()
+    photos = []
 
     def fetch_page(self, url):
         return {"url": url, "text": self.fetched_text[url], "links": [], "images": []}
@@ -99,12 +100,42 @@ def test_unknown_location_rejected():
     assert outcome.result is None
 
 
-def test_quote_mismatch_marked_not_discarded():
+def test_unverified_quote_gets_one_retry_then_field_is_emptied():
     data = payload()
     data["company"]["name_quote"] = "TEST_missing_quote"
-    outcome, _ = run([response([tool("submit_result", data)])])
+    outcome, client = run([response([tool("submit_result", data)]), response([tool("submit_result", data)])])
+    feedback = client.calls[1]["messages"][-1]["content"][0]["content"]
+    assert "left empty" in feedback and "name" in feedback
     assert outcome.status == "partial"
-    assert outcome.result.company.name == "TEST_Prüfbüro"
+    assert outcome.result.company.name is None and outcome.result.company.name_quote is None
+    assert sum(note.startswith("Unverified") for note in outcome.notes) == 1
+
+
+def test_corrected_quote_clears_the_earlier_note():
+    bad = payload()
+    bad["company"]["name_quote"] = "TEST_missing_quote"
+    outcome, _ = run([response([tool("submit_result", bad)]), response([tool("submit_result", payload())])])
+    assert outcome.status == "ok" and outcome.result.company.name == "TEST_Prüfbüro"
+
+
+def test_low_confidence_photo_lanes_are_kept_as_low(monkeypatch):
+    image = "https://test.example/TEST_hall.jpg"
+    monkeypatch.setattr(FakeReader, "viewed_images", {image})
+    data = payload()
+    data["locations"][0].update(lanes=2, lanes_basis="photo_estimate", lanes_confidence="low",
+                                lanes_src=image, lanes_note="TEST_two gates on facade")
+    outcome, _ = run([response([tool("submit_result", data)])])
+    location = outcome.result.locations[0]
+    assert (location.lanes, location.lanes_confidence) == (2, "low")
+
+
+def test_location_note_stays_on_its_own_row():
+    from stations.agents import ResearchOutcome
+    seeds = SEEDS + [{**SEEDS[0], "location_id": "TEST_2"}]
+    outcome = ResearchOutcome(status="partial", notes=["TEST_site note", "[TEST_1] TEST_lanes note"])
+    first, second = station_rows(seeds, outcome, run_id="TEST_run", collected_at="2026-12-04T00:00:00Z")
+    assert first["notes"] == "TEST_site note\nTEST_lanes note"
+    assert second["notes"] == "TEST_site note"
 
 
 def test_unread_source_rejected():
@@ -114,23 +145,16 @@ def test_unread_source_rejected():
     assert outcome.result is None
 
 
-def test_strict_api_schema_omits_unsupported_constraints():
+def test_result_tools_are_plain_schemas_and_simple_tools_strict():
     from stations.agents import tools
     from stations.schema import SiteResult
     from pydantic import ValidationError
 
-    schema = next(item for item in tools() if item["name"] == "submit_result")["input_schema"]
-
-    def check(node):
-        if isinstance(node, dict):
-            assert not {"minimum", "maximum", "maxLength"} & node.keys()
-            for value in node.values():
-                check(value)
-        elif isinstance(node, list):
-            for value in node:
-                check(value)
-
-    check(schema)
+    by_name = {item["name"]: item for item in tools(google=True)}
+    for name in ("submit_result", "save_progress", "submit_extras"):
+        assert "strict" not in by_name[name]
+    assert by_name["submit_result"]["input_schema"] == SiteResult.model_json_schema()
+    assert all(by_name[name]["strict"] for name in ("fetch_page", "view_image", "google_photos"))
     data = payload()
     data["company"]["employees"] = -1
     with pytest.raises(ValidationError):
